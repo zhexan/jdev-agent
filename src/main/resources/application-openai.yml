@@ -1,0 +1,33 @@
+# ============================================================
+# Provider C：OpenAI 官方
+# ============================================================
+# 生态最标准、社区示例最多，但国内访问需要代理网络。
+#
+# 启动前设置环境变量（PowerShell）：
+#   $env:OPENAI_API_KEY = "sk-xxxxxxxx"
+#   # 走代理时覆盖 base-url 指向你的代理网关：
+#   # $env:OPENAI_BASE_URL = "https://your-proxy.example.com"
+#
+# 启动：mvn spring-boot:run -Dspring-boot.run.profiles=openai
+
+spring:
+  ai:
+    model:
+      # 覆盖 application.yml 里的 chat: none，只开启 chat 模态
+      chat: openai
+    openai:
+      # base-url 必须到 /v1 为止：2.0.1 用的 OpenAI 官方 SDK 只往后拼 /chat/completions。
+      # 写成 https://api.openai.com 会打到 /chat/completions → 404。
+      base-url: ${OPENAI_BASE_URL:https://api.openai.com/v1}
+      api-key: ${OPENAI_API_KEY:not-set-please-export-OPENAI_API_KEY}
+      chat:
+        # 框架默认是 gpt-5-mini；这里用 gpt-4o-mini 是因为它工具调用稳定且更便宜，
+        # 学习阶段没必要为"更聪明"付十倍价钱——先把链路跑通，再谈模型升级
+        model: ${OPENAI_MODEL:gpt-4o-mini}
+        temperature: 0.3
+        # 2.0 起工具调用的 strict 模式默认为 false。
+        # 原因：strict 模式下 OpenAI 要求所有参数都在 required 里，
+        # 带可选参数（@ToolParam(required=false)）的工具会直接被拒 400。
+        # 若确需开启，代码里用 OpenAiChatOptions#strict(true)，框架会自动把可选参数
+        # 放宽为 nullable 并回填进 required 以满足契约。
+      timeout: 120s

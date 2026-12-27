@@ -1,0 +1,104 @@
+server:
+  # 8080 归 bill-agent，8081 归 llama-server，本项目用 8082，三者可同时在线
+  port: 8082
+
+spring:
+  application:
+    name: jdev-agent
+
+  config:
+    # 引入项目根目录的 .env。Spring Boot 本身不读 .env（那是 Node / Python / Docker 的约定），
+    # 这一行是让 .env 生效的唯一开关。
+    # 三个语法点都不能省：
+    #   optional:     文件不存在时不报错，克隆仓库后没建 .env 也能启动
+    #   file:         相对"工作目录"（= 项目根），不是 classpath
+    #   [.properties] 扩展名提示。去掉它、同时保留 optional: 时，应用照常启动、日志无异常，
+    #                 但 .env 一行都不生效（optional 把 "File extension is not known to any
+    #                 PropertySourceLoader" 吞了）——最难查的一种失败。
+    import: optional:file:.env[.properties]
+
+  profiles:
+    # 默认激活两个 profile，顺序即优先级，后者覆盖前者：
+    #   llamacpp  共享骨架，进 git（模态开关、超时、本地地址 :8081/v1）
+    #   local     本机覆盖层，读 application-local.yml（.gitignore 忽略），放 base-url / key / 模型名
+    #
+    # 为什么两个都要：local 文件不存在时 Spring Boot 静默跳过，退化为纯 llamacpp，
+    # 别人 clone 仓库不建这个文件也能启动；只写 local 的话，缺文件时 chat: none 无人覆盖，
+    # 直接报 No qualifying bean of type ChatModel（实测过）。
+    #
+    # 命令行仍然优先：-Dspring-boot.run.profiles=compat 是整体替换，会把这两项一起顶掉。
+    active: llamacpp,local
+
+  ai:
+    model:
+      # 【别删】把所有模态默认关掉，由各 profile 只开启自己需要的那一个。
+      #
+      # 为什么必须这样做：spring.ai.model.chat 只决定 **chat** 这一个自动配置。
+      # openai starter 的 audio.speech / embedding / image / moderation 自动配置
+      # 不看它，照样执行；它们拿不到 api-key 就直接抛异常：
+      #   "At least one credential source must be specified: credential (apiKey),
+      #    workloadIdentity, or adminApiKey"（来自 openai-java-core 的 ClientOptions）
+      # 结果是应用根本起不来——而且报错信息指向 openAiSdkAudioSpeechModel，极具误导性：
+      # 你明明只想要个文本对话，却在被一个语音合成 bean 阻断。
+      #
+      # 三条 provider 路线（本地 llama.cpp / 云端兼容端点 / OpenAI 官方）现在都走 openai
+      # 这个 starter，classpath 上只剩它一个；这组开关依然保留：它保证未激活 profile 时
+      # 不创建任何模型 bean，也防止将来再引入别的 starter 时重演同一个错误。
+      #
+      # 阶段 5 做 RAG 时，把 embedding 也改成对应 provider（openai / 其他）即可。
+      chat: none
+      embedding: none
+      image: none
+      moderation: none
+      audio:
+        speech: none
+        transcription: none
+
+    retry:
+      # 【别删】把重试压到最小。
+      #
+      # 2.0.1 的默认值是 max-attempts=10、initial-interval=2s、multiplier=5、max-interval=3min，
+      # 退避序列 2+10+50+180×6 累计约 **19 分钟**。模型服务不在（比如 llama-server 没启动）时，
+      # 一次请求会一直重试到耗尽，前端看到的现象是「点了发送之后彻底卡死」，
+      # 而 useAgent.js 里那句「模型服务不可达：连接被拒绝」的提示要等十几分钟才会出现——
+      # 排查体验极差，还很容易误判成前端 bug 或者以为线程池被占满了。
+      #
+      # 学习阶段没有「偶发网络抖动」需要容忍：真正的失败原因（连不上、没配 key）
+      # 重试一百次也不会变。下面这组值让失败在 3 秒内暴露出来。
+      # 生产环境要按 provider 的限流与超时策略重新调，不要照抄这里。
+      max-attempts: 3
+      backoff:
+        initial-interval: 1s
+        multiplier: 2
+        max-interval: 4s
+
+agent:
+  memory:
+    # 记忆 advisor 与工具循环的相对位置——这是 Agent 开发里一个真正的架构决策，
+    # 详细权衡见 ChatClientConfig#memoryAdvisor。
+    #   false（默认）= 记忆在循环外：安全，兼容所有 ChatMemoryRepository，但模型看不到工具调用轨迹
+    #   true         = 记忆进循环内：模型能推理"上一轮试过什么"，可避免重复调用、可基于失败换策略
+    inside-tool-loop: false
+
+  jdev:
+    # jdev Agent 的 JdkApiTools 需要本机 JDK 的 javap 与 lib/src.zip。
+    # 留空 = 用运行时的 java.home（System.getProperty("java.home")），无需任何配置，
+    # 这也是默认情况。仅当想让 jdev 依据「另一个 JDK」的 API 文档作答时才显式指定，
+    # 例如应用跑在 17、却要查 21 的 API：
+    #   jdk-home: "C:/path/to/jdk-21"     # Windows 用正斜杠或双反斜杠
+    # 工具执行外部进程的安全约束见 AGENTS.md §5.10 / README §5.5。
+    jdk-home: ""
+
+management:
+  endpoints:
+    web:
+      exposure:
+        # 暴露 metrics 以便观察 gen_ai.client.token.usage —— token 消耗是 Agent 的头号成本项，
+        # 一次带工具的问答会发生两次以上模型调用，第一天就该把它盯上
+        include: health,info,metrics
+
+logging:
+  level:
+    # 调成 DEBUG 可以看到 advisor 链的执行过程与工具调用细节，排查"模型为什么不调工具"时非常有用
+    org.springframework.ai: INFO
+    com.agentdev: DEBUG

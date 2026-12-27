@@ -1,0 +1,69 @@
+# ============================================================
+# Provider A：本地 llama.cpp —— 零成本、无需 API key、数据不出本机
+# ============================================================
+# 本地推理工具是分层的：llama.cpp 是引擎本体，Ollama / LM Studio / Jan 都是套在它外面的壳。
+# 本项目直接用引擎。三个实际差别：
+#   - 模型是标准 GGUF 文件，位置自己决定，任何本地工具都能直接复用；
+#   - 上下文长度、量化、GPU 层数全部显式可控，没有壳替你选一套保守默认值；
+#   - 不存在"壳调用引擎"的那一层转发与格式转换。
+#
+# 前置准备（三条命令，都在项目外执行）：
+#   1. 安装（任选其一）：
+#        winget install llama.cpp
+#        或从 https://github.com/ggml-org/llama.cpp/releases 取预编译包
+#          （无独显用 *-bin-win-cpu-x64.zip，N 卡用 *-bin-win-cuda-*.zip）
+#        若本机 scoop 的主 bucket 已收录：scoop install llama.cpp
+#   2. 起服务（另开一个终端，它前台常驻，不返回提示符）：
+#        llama-server -hf unsloth/Qwen3-8B-GGUF:Q4_K_M --jinja -c 16384 --port 8081
+#      有 N 卡时追加 -ngl 99 把全部层放进显存；放不下就减半（如 -ngl 20）。
+#      下载慢先设镜像：$env:HF_ENDPOINT = "https://hf-mirror.com"
+#   3. 确认在跑：浏览器打开 http://localhost:8081 ，能看到内置聊天页
+#
+# 启动应用：mvn -B spring-boot:run        （默认 profile 就是 llamacpp）
+#
+# 三个启动参数各有原因：
+#   --jinja    llama.cpp 默认不套用模型自带的 chat template，工具调用会退化成一段纯文本，
+#              @Tool 永远不触发。单列出来是因为漏掉它时请求照样返回 200，现象只是
+#              "模型只肯用文字描述而不肯调用工具"。
+#   -c 16384   上下文长度由服务端决定，应用侧没有对应配置项（Ollama 的 num_ctx 在这里不存在）。
+#              工具调用会把每个工具的 JSON Schema 都塞进请求，4096 不够用。
+#              --fit 默认开启，会按可用显存自动裁到放得下的值，所以给大一点是安全的。
+#   --port     用 8081 是因为 llama-server 的默认端口同样是 8080，与本应用冲突。
+#
+# ⚠ 工具调用对模型能力有硬性要求。7B 以下的模型经常选不对工具、编造参数、
+#   或干脆无视工具直接作答。若 /agent/bill/chat 表现很差，先换更大的模型
+#   （Qwen3-14B 的 Q4_K_M）或换 provider，而不是怀疑框架 —— 这是 Agent 开发里
+#   最常见的误诊：把模型能力不足当成代码 bug 去排查。
+
+spring:
+  ai:
+    model:
+      # 覆盖 application.yml 里的 chat: none，只开启 chat 这一个模态。
+      # 其余模态（embedding / image / audio / moderation）保持关闭，
+      # 原因见 application.yml 里那段模态开关说明。
+      chat: openai
+    openai:
+      # 这里填 openai 而不是 llamacpp：llama-server 提供的是 OpenAI 兼容协议
+      # （/v1/chat/completions、/v1/embeddings），因此复用的就是 openai starter。
+      # Spring AI 没有、也不需要专门的 llama.cpp starter —— "兼容 OpenAI"本身就是接入口。
+      #
+      # 【base-url 必须带尾部 /v1】实测确认，不能省：
+      # Spring AI 2.0.1 的 openai 模块换成了 OpenAI 官方 Java SDK（栈里是
+      # com.openai.errors.* / SpringAiOpenAiHttpClient），SDK 只往后拼 /chat/completions，
+      # 不再像 1.x 那样自己补 /v1。用探针服务抓过真实请求行：
+      #   base-url=http://host:9999/v1 → POST /v1/chat/completions   ✅
+      #   base-url=http://host:9999    → POST /chat/completions      ❌ llama-server 不认
+      base-url: ${LLAMACPP_BASE_URL:http://localhost:8081/v1}
+      # llama-server 默认不校验 key，但 openai-java 的 ClientOptions 要求该值非空，
+      # 填占位符即可。若起服务时加了 --api-key，此处必须与之一致。
+      api-key: ${LLAMACPP_API_KEY:no-key-required}
+      chat:
+        # 属性已扁平化：chat.model，不是 1.x 的 chat.options.model
+        # （2.0.1 的 spring-configuration-metadata.json 里后者标了 deprecated=true）。
+        # llama-server 一次只加载一个模型，请求里的 model 字段会被忽略，
+        # 填真实名字只是为了日志可读。
+        model: ${LLAMACPP_MODEL:qwen3-8b}
+        # 工具调用场景建议低温：要的是稳定准确的函数选择，不是文采
+        temperature: 0.3
+      # 本地推理的首个 token 可能因冷启动或模型换页而偏慢，超时放宽
+      timeout: 120s

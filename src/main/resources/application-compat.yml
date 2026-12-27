@@ -1,0 +1,41 @@
+# ============================================================
+# Provider B：OpenAI 兼容端点 —— 国内可直连，按量计费，最省心的起步方式
+# ============================================================
+# 适用：通义千问 DashScope、DeepSeek、Groq、Moonshot、vLLM 自建服务等
+# 一切对外声称"兼容 OpenAI API"的端点。复用 spring-ai-starter-model-openai，
+# 只需改 base-url + model，一行业务代码都不用动 —— 这正是保持 provider 抽象干净的价值：
+# 模型每季度都在变，你的代码不该跟着变。
+#
+# 启动前设置环境变量（PowerShell）：
+#   $env:AI_COMPAT_API_KEY  = "sk-xxxxxxxx"
+#   $env:AI_COMPAT_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode"   # 通义千问
+#   $env:AI_COMPAT_MODEL    = "qwen-plus"
+# 或 DeepSeek：
+#   $env:AI_COMPAT_BASE_URL = "https://api.deepseek.com"
+#   $env:AI_COMPAT_MODEL    = "deepseek-chat"
+#
+# 启动：mvn spring-boot:run -Dspring-boot.run.profiles=compat
+#
+# ⚠ base-url 必须带尾部 /v1（与 Spring AI 1.x 的习惯相反）。
+#   2.0.1 换成了 OpenAI 官方 Java SDK，它只往后拼 /chat/completions，不再自己补 /v1。
+#   探针抓到的真实请求行：base-url 带 /v1 才是 POST /v1/chat/completions。
+#   各家正确写法：DashScope .../compatible-mode/v1、DeepSeek https://api.deepseek.com/v1、
+#   Moonshot https://api.moonshot.cn/v1。
+
+spring:
+  ai:
+    model:
+      # 覆盖 application.yml 里的 chat: none。注意这里填 openai 而不是具体厂商名——
+      # DashScope / DeepSeek 等都是通过"OpenAI 兼容协议"接入，复用同一套 openai 自动配置，
+      # 区别只在 base-url。换厂商 = 改配置，不改代码。
+      chat: openai
+    openai:
+      base-url: ${AI_COMPAT_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode/v1}
+      # 从环境变量读取，绝不写进配置文件 —— 配置文件会进 git，key 一旦提交就等于泄露。
+      # 冒号后是占位默认值，避免未设置变量时启动直接失败；真调用时会得到明确的鉴权错误。
+      api-key: ${AI_COMPAT_API_KEY:not-set-please-export-AI_COMPAT_API_KEY}
+      chat:
+        model: ${AI_COMPAT_MODEL:qwen-plus}
+        temperature: 0.3
+      # 兼容端点的限流通常比官方严，超时适当放宽，避免工具循环中途被打断
+      timeout: 120s
